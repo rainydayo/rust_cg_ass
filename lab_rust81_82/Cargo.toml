@@ -1,0 +1,14 @@
+[package]
+name = "lab_rust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytemuck = "1.24.0"
+hsv = "0.1.1"
+image = "0.25.8"
+num-complex = "0.4.6"
+pollster = "0.4.0"
+rayon = "1.11.0"
+wgpu = "27.0.1"
+winit = "0.30.12"
