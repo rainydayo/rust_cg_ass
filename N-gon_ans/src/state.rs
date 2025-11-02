@@ -1,4 +1,4 @@
-use bytemuck::{ Pod, Zeroable };
+use bytemuck::{Pod, Zeroable};
 use std::iter;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -14,22 +14,45 @@ impl Vertex {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[
-                wgpu::VertexAttribute {
-                    offset: 0,
-                    shader_location: 0,
-                    format: wgpu::VertexFormat::Float32x3,
-                }
-            ]
+            attributes: &[wgpu::VertexAttribute {
+                offset: 0,
+                shader_location: 0,
+                format: wgpu::VertexFormat::Float32x3,
+            }],
         }
     }
 }
 
-const VERTICES: &[Vertex] = &[
-    Vertex { position: [-0.5, -0.5, 0.0] },
-    Vertex { position: [ 0.5, -0.5, 0.0] },
-    Vertex { position: [ 0.0,  0.5, 0.0] }
-];
+// --------- เพิ่มฟังก์ชันสร้าง N-gon ตรงนี้ ----------
+fn build_ngon_vertices(n: u32, radius: f32) -> Vec<Vertex> {
+    assert!(n >= 3);
+
+    let mut verts = Vec::with_capacity((n * 3) as usize);
+
+    // center
+    let center = Vertex {
+        position: [0.0, 0.0, 0.0],
+    };
+
+    // วนสร้างเป็น triangle fan: (center, p_i, p_{i+1})
+    for i in 0..n {
+        let theta0 = (i as f32) * std::f32::consts::TAU / (n as f32);
+        let theta1 = ((i + 1) as f32) * std::f32::consts::TAU / (n as f32);
+
+        let p0 = Vertex {
+            position: [radius * theta0.cos(), radius * theta0.sin(), 0.0],
+        };
+        let p1 = Vertex {
+            position: [radius * theta1.cos(), radius * theta1.sin(), 0.0],
+        };
+
+        verts.push(center);
+        verts.push(p0);
+        verts.push(p1);
+    }
+
+    verts
+}
 
 pub struct State {
     surface: wgpu::Surface,
@@ -39,12 +62,14 @@ pub struct State {
     pub size: winit::dpi::PhysicalSize<u32>,
     render_pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
+    vertex_count: u32,
     pub window: Window,
 }
 
 impl State {
     pub async fn new(window: Window) -> Self {
         let size = window.inner_size();
+
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
         let surface = unsafe { instance.create_surface(&window) }.unwrap();
         let adapter = instance
@@ -67,10 +92,13 @@ impl State {
             .await
             .unwrap();
         let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps.formats.iter()
+        let surface_format = surface_caps
+            .formats
+            .iter()
             .find(|f| !f.is_srgb())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
+
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
@@ -81,23 +109,30 @@ impl State {
             view_formats: vec![],
         };
         surface.configure(&device, &config);
+
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Triangle Shader"),
+            label: Some("N-gon Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("./shader.wgsl").into()),
         });
-        let vertex_buffer = device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("Vertex Buffer"),
-                contents: bytemuck::cast_slice(VERTICES),
-                usage: wgpu::BufferUsages::VERTEX,
-            }
-        );
+
+        // ------------------ ตรงนี้คือจุดปรับจำนวนเหลี่ยม ------------------
+        let n: u32 = 4; // เปลี่ยนเลขนี้เป็น 3,4,5,6,20 ได้เลย
+        let verts = build_ngon_vertices(n, 0.6);
+        let vertex_count = verts.len() as u32;
+
+        let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Vertex Buffer"),
+            contents: bytemuck::cast_slice(&verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Render Pipeline Layout"),
                 bind_group_layouts: &[],
                 push_constant_ranges: &[],
             });
+
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Render Pipeline"),
             layout: Some(&render_pipeline_layout),
@@ -116,13 +151,16 @@ impl State {
                 })],
             }),
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+                topology: wgpu::PrimitiveTopology::TriangleList, // เพราะเราส่งเป็น fan แล้ว
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
                 ..Default::default()
             },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
         });
+
         Self {
             window,
             surface,
@@ -132,6 +170,7 @@ impl State {
             size,
             render_pipeline,
             vertex_buffer,
+            vertex_count,
         }
     }
 
@@ -154,6 +193,7 @@ impl State {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Render Encoder"),
             });
+
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Render Pass"),
@@ -162,9 +202,9 @@ impl State {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.2,
-                            g: 0.3,
-                            b: 0.3,
+                            r: 0.1,
+                            g: 0.1,
+                            b: 0.12,
                             a: 1.0,
                         }),
                         store: true,
@@ -175,8 +215,10 @@ impl State {
 
             render_pass.set_pipeline(&self.render_pipeline);
             render_pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
-            render_pass.draw(0..3, 0..1);
+            // วาดทั้งหมดเลย
+            render_pass.draw(0..self.vertex_count, 0..1);
         }
+
         self.queue.submit(iter::once(encoder.finish()));
         output_frame.present();
 
